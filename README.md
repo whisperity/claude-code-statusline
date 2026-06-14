@@ -133,7 +133,9 @@ The status line receives [these JSON fields](https://code.claude.com/docs/en/sta
 - `rate_limits.five_hour/seven_day.used_percentage` — rate limits
 - `rate_limits.five_hour/seven_day.resets_at` — countdown to each window's reset
 - `worktree.branch/name` — git worktree info
-- `output_style.name` — shown after the model name, hidden when `default`
+- `effort.level` — one bar glyph after the model name, coloured green → red from `low` to `max` (ANSI: blue, green, yellow, magenta, red; ASCII: `L` `M` `H` `!` `!!`); hidden when absent
+- `fast_mode` — a lightning glyph (Nerd Font) or `»` (`>>` in ASCII) next to the effort glyph when on
+- `output_style.name` — first 4 characters, shown after the model name and effort, hidden when `default`
 - `agent.name` — subagent name
 - ...and more. See the [official docs](https://code.claude.com/docs/en/statusline).
 
@@ -148,6 +150,7 @@ chmod +x tests/mock.sh
 ./tests/mock.sh danger   # Just danger state
 ./tests/mock.sh boot     # Boot cost indicator (primes the cache, then shows the split bar)
 ./tests/mock.sh style    # Output style label after the model name
+./tests/mock.sh effort   # Effort level glyphs and fast mode
 ./tests/mock.sh fable    # Fable: 7-day bar shows only `?` unless 5% or less remains
 ./tests/mock.sh primary  # Primary-branch warning (master/main/stable/trunk)
 ./tests/mock.sh ascii    # ASCII fallback

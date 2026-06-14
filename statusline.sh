@@ -107,6 +107,7 @@ if [[ "$USE_ASCII" == "1" ]]; then
   S_LIMIT="# "
   S_AGENT="@ "
   S_WORKTREE=""
+  S_FAST=">>"
   SEP=" | "
 elif [[ "$USE_NERDFONT" == "1" ]]; then
   S_BRAND=$' '
@@ -118,6 +119,7 @@ elif [[ "$USE_NERDFONT" == "1" ]]; then
   S_LIMIT="󰔟 "
   S_AGENT="⚙ "
   S_WORKTREE="  "
+  S_FAST=$'\xef\x83\xa7' # U+F0E7 nf-fa-bolt, from bytes: Bash 3.2 has no \u
   if [[ "$USE_POWERLINE" == "1" ]]; then
     SEP=$'  '
   else
@@ -131,6 +133,7 @@ else
   S_DIRTY="Δ"
   S_LIMIT="⟲ "
   S_AGENT="⚙ "
+  S_FAST="»"
   if [[ "$USE_POWERLINE" == "1" ]]; then
     # U+E0A0 is a Powerline glyph, so it is available whenever Powerline
     # separators are. It is monospace, so it occupies exactly one cell.
@@ -240,6 +243,8 @@ input=$(cat)
 parsed=$(echo "$input" | jq -r '
   (.model.display_name // ""),
   (.output_style.name // ""),
+  (.effort.level // ""),
+  (.fast_mode // false | tostring),
   (.session_id // ""),
   (.context_window.used_percentage // 0 | tostring),
   (if .context_window.current_usage == null then "0" else "1" end),
@@ -264,6 +269,8 @@ parsed=$(echo "$input" | jq -r '
 {
   IFS= read -r model_name
   IFS= read -r style_name
+  IFS= read -r effort_level
+  IFS= read -r fast_mode
   IFS= read -r session_id
   IFS= read -r ctx_pct
   IFS= read -r usage_populated
@@ -299,7 +306,32 @@ done
 
 model="${model_name:-─}"
 style_label=""
-if [[ -n "$style_name" && "$style_name" != "default" ]]; then style_label=" ${style_name}"; fi
+# First 4 characters are enough to tell styles apart.
+if [[ -n "$style_name" && "$style_name" != "default" ]]; then style_label=" ${style_name:0:4}"; fi
+
+# Effort: one bar glyph, coloured from calm to hot. ASCII has no bar, so the
+# level is spelled with letters. An absent or unknown level (the model has no
+# effort parameter) shows nothing. $ei indexes the truecolor gradient.
+effort_label=""
+case "$effort_level" in
+  low)    ei=0; e_ascii="L";  e_ansi="$BLUE" ;;
+  medium) ei=3; e_ascii="M";  e_ansi="$GREEN" ;;
+  high)   ei=5; e_ascii="H";  e_ansi="$YELLOW" ;;
+  xhigh)  ei=7; e_ascii="!";  e_ansi="$MAGENTA" ;;
+  max)    ei=9; e_ascii="!!"; e_ansi="$RED" ;;
+  *)      ei=-1 ;;
+esac
+if (( ei >= 0 )); then
+  if [[ "$USE_ASCII" == "1" ]]; then e_glyph="$e_ascii"; else e_glyph="█"; fi
+  if (( USE_TRUECOLOR )); then
+    e_color="${CSI}38;2;${GRAD_R[$ei]};${GRAD_G[$ei]};${GRAD_B[$ei]}m"
+  else
+    e_color="$e_ansi"
+  fi
+  effort_label="${e_color}${e_glyph}${RST}"
+fi
+if [[ "$fast_mode" == "true" ]]; then effort_label+="${YELLOW}${S_FAST}${RST}"; fi
+if [[ -n "$effort_label" ]]; then effort_label=" ${effort_label}"; fi
 
 # ═══════════════════════════════════════════════════════════════
 # Context cache snapshot
@@ -844,7 +876,7 @@ now=$(date +%H:%M:%S)
 term_cols="${COLUMNS:-0}"
 to_int "$term_cols" term_cols
 
-line1="${PURPLE}${S_BRAND}${RST} ${CYAN}${model}${RST}${style_label}"
+line1="${PURPLE}${S_BRAND}${RST} ${CYAN}${model}${RST}${effort_label}${style_label}"
 line1+="${SEP}${CYAN}${now}${RST}"
 line1+="${SEP}${ctx_cache_label}${bar} ${pct_color}${pct_int}%${RST}${ctx_warn}${ctx_label}"
 line1+="${SEP}${cost_color}${S_COST}${cost_str}${RST}"
