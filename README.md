@@ -39,6 +39,7 @@ Turn the blank status bar into a real-time dashboard: model, context usage with 
 | **Rate limits** | 5-hour and 7-day *remaining* capacity (Claude Pro/Max only), each with its own gradient bar and a mathematically-rounded countdown to reset (e.g. "45m", "3h") instead of a bare "5h"/"7d" label. Red with a warning glyph when ≤ 10% left. On Fable (Claude Max only) the 7-day part shows only the countdown, since Fable has a separate weekly quota the payload doesn't expose, unless the overall limit has 5% or less left. |
 | **Session duration** | Elapsed time compacts through days/weeks/months instead of capping at minutes+seconds, e.g. `1w3d 4h` or `1M2d 3h50m10s`. |
 | **Agent / Worktree indicator** | `⚙ code-reviewer` or `⚙⎇ worktree:my-feature` (a distinct worktree icon alongside the agent one) — only when active. |
+| **Remote Control indicator** | `⇄ remote-control` (magenta) at the end of the last line — only while `/remote-control` is on for this session. The payload has no field for it, so the script reads `bridgeSessionId` from `<config dir>/sessions/<pid>.json`, ignoring files whose process is gone. |
 | **Context window size** | Shows `1M` or `200k` only when not already in the model name. |
 | **Brand identity** | `◆` diamond in Anthropic purple (#7266EA). |
 | **3-tier rendering** | True color → ANSI → ASCII. Works in any terminal. |
@@ -151,6 +152,7 @@ chmod +x tests/mock.sh
 ./tests/mock.sh boot     # Boot cost indicator (primes the cache, then shows the split bar)
 ./tests/mock.sh style    # Output style label after the model name
 ./tests/mock.sh effort   # Effort level glyphs and fast mode
+./tests/mock.sh remote   # Remote Control indicator (on, off, stale PID)
 ./tests/mock.sh fable    # Fable: 7-day bar shows only `?` unless 5% or less remains
 ./tests/mock.sh primary  # Primary-branch warning (master/main/stable/trunk)
 ./tests/mock.sh ascii    # ASCII fallback

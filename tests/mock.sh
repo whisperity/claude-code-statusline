@@ -2,7 +2,7 @@
 # mock.sh — Test statusline.sh with mock JSON data
 #
 # Usage: ./tests/mock.sh [scenario]
-# Scenarios: normal, warning, danger, startup, agent, worktree, style, effort, fable,
+# Scenarios: normal, warning, danger, startup, agent, worktree, style, effort, remote, fable,
 #            boot, primary, ascii, nerdfont
 
 set -euo pipefail
@@ -94,6 +94,22 @@ json_effort() { # $1=level  $2=fast_mode (true|false)
   jq -c --arg l "$1" --argjson f "$2" '.session_id = "mock-effort-" + $l | .output_style = {name: "Explanatory"} | .effort = {level: $l} | .fast_mode = $f' <<< "$JSON_STYLE"
 }
 
+# Remote Control: fake sessions/<pid>.json files in a throwaway config dir.
+# The "stale" file names a PID that is not running, so it must stay hidden.
+RC_CONFIG="$(mktemp -d)"
+trap 'rm -rf "$RC_CONFIG"' EXIT
+mkdir "$RC_CONFIG/sessions"
+printf '{"pid":%s,"sessionId":"rc-on","bridgeSessionId":"session_mock"}\n' "$$" > "$RC_CONFIG/sessions/on.json"
+printf '{"pid":%s,"sessionId":"rc-off","bridgeSessionId":null}\n' "$$" > "$RC_CONFIG/sessions/off.json"
+printf '{"pid":99999999,"sessionId":"rc-stale","bridgeSessionId":"session_mock"}\n' > "$RC_CONFIG/sessions/stale.json"
+
+run_remote() {
+  local s
+  for s in on off stale; do
+    run_test "Remote Control $s" "$(jq -c --arg s "rc-$s" '.session_id = $s' <<< "$JSON_STYLE")" "CLAUDE_CONFIG_DIR=$RC_CONFIG"
+  done
+}
+
 # Fable has its own weekly quota, so the overall 7-day bar shows only "?" for it
 # (plus the reset countdown) unless the overall limit is nearly gone (5% remaining or less), as in the second.
 JSON_FABLE='{"model":{"id":"claude-fable-5-1","display_name":"Fable 5.1"},"session_id":"mock-fable","context_window":{"used_percentage":42,"current_usage":420000,"context_window_size":1000000},"cost":{"total_cost_usd":3.85,"total_duration_ms":222000},"workspace":{"current_dir":"/Users/dev/my-project"},"rate_limits":{"five_hour":{"used_percentage":15,"resets_at":'"$RESET_5H"'},"seven_day":{"used_percentage":8,"resets_at":'"$RESET_7D"'}}}'
@@ -124,6 +140,7 @@ case "${SCRIPT}" in
   style)    run_test "Output style (Testing)" "$JSON_STYLE" ;;
   effort)   for l in low medium high xhigh max; do run_test "Effort $l" "$(json_effort $l false)"; done
             run_test "Effort high + fast" "$(json_effort high true)" ;;
+  remote)   run_remote ;;
   boot)     run_test_primed "Boot cost indicator (18% boot, 48% chat)" "$JSON_BOOT_PRIME" "$JSON_BOOT" ;;
   primary)  run_test "Primary branch warning (master)" "$JSON_PRIMARY" ;;
   ascii)    run_test "ASCII fallback" "$JSON_NORMAL" "CLAUDE_STATUSLINE_ASCII=1" ;;
@@ -138,6 +155,7 @@ case "${SCRIPT}" in
     run_test "Output style (Testing)" "$JSON_STYLE"
     for l in low medium high xhigh max; do run_test "Effort $l" "$(json_effort $l false)"; done
     run_test "Effort high + fast" "$(json_effort high true)"
+    run_remote
     run_test "Fable (7d shows ?)" "$JSON_FABLE"
     run_test "Fable (7d shown, 5% left)" "$JSON_FABLE_LOW"
     run_test_primed "Boot cost indicator (18% boot, 48% chat)" "$JSON_BOOT_PRIME" "$JSON_BOOT"
@@ -147,7 +165,7 @@ case "${SCRIPT}" in
     ;;
   *)
     echo "Unknown scenario: $SCRIPT"
-    echo "Available: normal, warning, danger, startup, agent, worktree, style, effort, fable, boot, primary, ascii, nerdfont, all"
+    echo "Available: normal, warning, danger, startup, agent, worktree, style, effort, remote, fable, boot, primary, ascii, nerdfont, all"
     exit 1
     ;;
 esac
