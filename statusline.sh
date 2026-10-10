@@ -108,7 +108,7 @@ if [[ "$USE_ASCII" == "1" ]]; then
   S_AGENT="@ "
   S_WORKTREE=""
   S_FAST=">>"
-  S_RC=""
+  S_RC="R"
   SEP=" | "
 elif [[ "$USE_NERDFONT" == "1" ]]; then
   S_BRAND=$' '
@@ -123,7 +123,7 @@ elif [[ "$USE_NERDFONT" == "1" ]]; then
   # U+F0E7 nf-fa-bolt, built from bytes.
   # Bash 3.2 has no \u.
   S_FAST=$'\xef\x83\xa7'
-  S_RC="⇄ "
+  S_RC="⇄"
   if [[ "$USE_POWERLINE" == "1" ]]; then
     SEP=$'  '
   else
@@ -138,7 +138,7 @@ else
   S_LIMIT="⟲ "
   S_AGENT="⚙ "
   S_FAST="»"
-  S_RC="⇄ "
+  S_RC="⇄"
   if [[ "$USE_POWERLINE" == "1" ]]; then
     # U+E0A0 is a Powerline glyph, so it is available whenever Powerline
     # separators are. It is monospace, so it occupies exactly one cell.
@@ -310,6 +310,27 @@ done
 # ═══════════════════════════════════════════════════════════════
 
 model="${model_name:-─}"
+
+# Remote Control: the payload has no field for it.
+# Its `remote` object only appears when this TUI is attached to a remote session as a viewer.
+# Claude Code records the bridge in <config dir>/sessions/<pid>.json instead.
+# bridgeSessionId is a "session_..." string while connected, and null after.
+# A file left behind by a dead process does not count.
+rc_section=""
+rc_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions"
+if [[ -n "$session_id" && -d "$rc_dir" ]]; then
+  rc_pids=$(jq -r --arg sid "$session_id" '
+    select(.sessionId == $sid and (.bridgeSessionId | type) == "string" and .bridgeSessionId != "")
+    | .pid
+  ' "$rc_dir"/*.json 2>/dev/null) || rc_pids=""
+  for rc_pid in $rc_pids; do
+    if [[ "$rc_pid" =~ ^[0-9]+$ ]] && kill -0 "$rc_pid" 2>/dev/null; then
+      rc_section="${MAGENTA}${S_RC}${RST}"
+      break
+    fi
+  done
+fi
+
 style_label=""
 # First 4 characters are enough to tell styles apart.
 if [[ -n "$style_name" && "$style_name" != "default" ]]; then style_label=" ${style_name:0:4}"; fi
@@ -338,26 +359,6 @@ if (( ei >= 0 )); then
 fi
 if [[ "$fast_mode" == "true" ]]; then effort_label+="${YELLOW}${S_FAST}${RST}"; fi
 if [[ -n "$effort_label" ]]; then effort_label=" ${effort_label}"; fi
-
-# Remote Control: the payload has no field for it.
-# Its `remote` object only appears when this TUI is attached to a remote session as a viewer.
-# Claude Code records the bridge in <config dir>/sessions/<pid>.json instead.
-# bridgeSessionId is a "session_..." string while connected, and null after.
-# A file left behind by a dead process does not count.
-rc_section=""
-rc_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions"
-if [[ -n "$session_id" && -d "$rc_dir" ]]; then
-  rc_pids=$(jq -r --arg sid "$session_id" '
-    select(.sessionId == $sid and (.bridgeSessionId | type) == "string" and .bridgeSessionId != "")
-    | .pid
-  ' "$rc_dir"/*.json 2>/dev/null) || rc_pids=""
-  for rc_pid in $rc_pids; do
-    if [[ "$rc_pid" =~ ^[0-9]+$ ]] && kill -0 "$rc_pid" 2>/dev/null; then
-      rc_section="${MAGENTA}${S_RC}remote-control${RST}"
-      break
-    fi
-  done
-fi
 
 # ═══════════════════════════════════════════════════════════════
 # Context cache snapshot
@@ -902,7 +903,7 @@ now=$(date +%H:%M:%S)
 term_cols="${COLUMNS:-0}"
 to_int "$term_cols" term_cols
 
-line1="${PURPLE}${S_BRAND}${RST} ${CYAN}${model}${RST}${effort_label}${style_label}"
+line1="${PURPLE}${S_BRAND}${RST}${rc_section} ${CYAN}${model}${RST}${effort_label}${style_label}"
 line1+="${SEP}${CYAN}${now}${RST}"
 line1+="${SEP}${ctx_cache_label}${bar} ${pct_color}${pct_int}%${RST}${ctx_warn}${ctx_label}"
 line1+="${SEP}${cost_color}${S_COST}${cost_str}${RST}"
@@ -935,9 +936,6 @@ if [[ -n "${wt_name:-}" ]]; then
 elif [[ -n "${agent_name:-}" ]]; then
   parts+=("${YELLOW}${S_AGENT}${agent_name}${RST}")
 fi
-
-# Remote Control indicator (only shown while /remote-control is on)
-if [[ -n "$rc_section" ]]; then parts+=("$rc_section"); fi
 
 line2=""
 for i in "${!parts[@]}"; do
