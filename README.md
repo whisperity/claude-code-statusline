@@ -10,19 +10,19 @@ Turn the blank status bar into a real-time dashboard: model, context usage with 
 
 ## Preview
 
-**Normal** — Context at 42%, boot cost dimmed grey, plenty of rate-limit capacity left
+**Normal** — `medium` effort, context at 42%, boot cost dimmed grey, plenty of rate-limit capacity left
 
 ![Normal](docs/images/normal.svg)
 
-**Warning** — Context at 75%, boot cost yellow, rate limit at 48% remaining
+**Warning** — `high` effort, context at 75%, boot cost yellow, rate limit at 48% remaining
 
 ![Warning](docs/images/warning.svg)
 
-**Danger** — Context at 92%, boot cost red, on `main` with uncommitted changes (yellow branch + magenta dirty marker), rate limit critical
+**Danger** — `max` effort with fast mode, context at 92%, boot cost red, on `main` with uncommitted changes (yellow branch + magenta dirty marker), rate limit critical
 
 ![Danger](docs/images/danger.svg)
 
-**Startup** — Clean, no noise
+**Startup** — `low` effort, otherwise clean, no noise
 
 ![Startup](docs/images/startup.svg)
 
@@ -35,11 +35,12 @@ Turn the blank status bar into a real-time dashboard: model, context usage with 
 | **`/compact` detection** | Two independent signals — `context_window.current_usage` going `null` then repopulating, and context usage dropping below its session high-water mark — reset the boot-cost snapshot after a compaction instead of holding a stale pre-compaction percentage for the rest of the session. |
 | **Smart hiding** | Zero values (`+0/-0`, `0m0s`, rate limits) are hidden. `$0.00` stays but dims. |
 | **Dynamic cost colouring** | 4-tier gradient: grey below $1, green $1–10, yellow $10–50, red above $50. |
-| **Git branch + dirty** | Shows branch name with a dirty marker (`*` / `Δ` / *nf-oct-file_diff*) for uncommitted changes. On `master`/`main`/`stable`/`trunk` the branch name turns yellow with a warning glyph, since working directly on one of these is usually a mistake worth noticing. Cached for 5 seconds to stay fast, keyed per working directory so concurrent sessions in different repos never clobber each other's snapshot. |
+| **Git branch + dirty** | Shows branch name with a dirty marker (`*` / `Δ` / *nf-oct-file_diff*) for uncommitted changes. On `master`/`main`/`stable`/`trunk` the branch name turns yellow with a warning glyph, since working directly on one of these is usually a mistake worth noticing. Cached for 15 seconds to stay fast, keyed per working directory so concurrent sessions in different repos never clobber each other's snapshot. |
 | **Rate limits** | 5-hour and 7-day *remaining* capacity (Claude Pro/Max only), each with its own gradient bar and a mathematically-rounded countdown to reset (e.g. "45m", "3h") instead of a bare "5h"/"7d" label. Red with a warning glyph when ≤ 10% left. On Fable (Claude Max only) the 7-day part shows only the countdown, since Fable has a separate weekly quota the payload doesn't expose, unless the overall limit has 5% or less left. |
 | **Session duration** | Elapsed time compacts through days/weeks/months instead of capping at minutes+seconds, e.g. `1w3d 4h` or `1M2d 3h50m10s`. |
 | **Agent / Worktree indicator** | `⚙ code-reviewer` or `⚙⎇ worktree:my-feature` (a distinct worktree icon alongside the agent one) — only when active. |
 | **Remote Control indicator** | A magenta `⇄` (`RC` in ASCII) right after the brand glyph at the start of the first line — only while `/remote-control` is on for this session. The payload has no field for it, so the script reads `bridgeSessionId` from `<config dir>/sessions/<pid>.json`, ignoring files whose process is gone. |
+| **Effort level + fast mode** | One `█` glyph after the model name, coloured along the gradient from `low` (green) to `max` (red); ANSI uses blue, green, yellow, magenta, red, and ASCII spells it `L` `M` `H` `!` `!!`. A yellow `»` (`>>` in ASCII, a lightning glyph with Nerd Font) follows when fast mode is on. Hidden when the model has no effort level. |
 | **Context window size** | Shows `1M` or `200k` only when not already in the model name. |
 | **Brand identity** | `◆` diamond in Anthropic purple (#7266EA). |
 | **3-tier rendering** | True color → ANSI → ASCII. Works in any terminal. |
@@ -55,7 +56,7 @@ Turn the blank status bar into a real-time dashboard: model, context usage with 
 ### Prerequisites
 
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) installed
-- `jq` — install with `brew install jq` (macOS) or `apt install jq` (Linux)
+- `jq` — install with `brew install jq` (MacOS) or `apt install jq` (Linux)
 
 ### Quick install
 
@@ -112,8 +113,8 @@ Claude Code's `statusLine` hook sends a JSON payload to your script via stdin af
 
 This script:
 
-1. **Single `jq` call** (~3ms) — parses all 17 fields at once
-2. **Git cache** (~0ms on cache hit, ~40ms on refresh) — dirty check cached for 5 seconds, keyed by a checksum of the working directory so concurrent sessions in different repos don't clobber each other's snapshot
+1. **Single `jq` call** (~3ms) — parses all 22 fields at once
+2. **Git cache** (~0ms on cache hit, ~40ms on refresh) — branch and dirty check cached for 15 seconds, keyed by a checksum of the working directory so concurrent sessions in different repos don't clobber each other's snapshot
 3. **Smart assembly** — only non-zero sections are rendered
 4. **`printf '%s'`** — colours are real ESC bytes already, so the final output is never escape-interpreted (see [Security](#security) below)
 
@@ -124,25 +125,28 @@ Total: **< 50ms** end-to-end.
 The status line receives [these JSON fields](https://code.claude.com/docs/en/statusline#available-data):
 
 - `model.display_name` — current model
-- `model.id` — on Fable, the overall 7-day limit shows only its reset countdown and `?` (Fable has its own, unexposed weekly quota)
-- `session_id` — keys the boot-cost and git-branch caches so concurrent sessions don't clobber each other
+- `output_style.name` — first 4 characters, shown after the model name and effort, hidden when `default`
+- `effort.level` — one bar glyph after the model name, coloured green → red from `low` to `max` (ANSI: blue, green, yellow, magenta, red; ASCII: `L` `M` `H` `!` `!!`); hidden when absent
+- `fast_mode` — a lightning glyph (Nerd Font) or `»` (`>>` in ASCII) next to the effort glyph when on
+- `session_id` — keys the boot-cost cache so concurrent sessions don't clobber each other, and finds this session's Remote Control state
 - `context_window.used_percentage` — context usage (0-100)
 - `context_window.current_usage` — `null` before the first API call and again right after `/compact`, used to detect compaction
+- `context_window.context_window_size` — `1M` / `200k` label, when not already in the model name
 - `cost.total_cost_usd` — session cost
 - `cost.total_duration_ms` — elapsed time
+- `workspace.current_dir` — directory name, and the key of the git cache
+- `worktree.branch` — branch name, before falling back to `git`
 - `cost.total_lines_added/removed` — code changes
 - `rate_limits.five_hour/seven_day.used_percentage` — rate limits
 - `rate_limits.five_hour/seven_day.resets_at` — countdown to each window's reset
-- `worktree.branch/name` — git worktree info
-- `effort.level` — one bar glyph after the model name, coloured green → red from `low` to `max` (ANSI: blue, green, yellow, magenta, red; ASCII: `L` `M` `H` `!` `!!`); hidden when absent
-- `fast_mode` — a lightning glyph (Nerd Font) or `»` (`>>` in ASCII) next to the effort glyph when on
-- `output_style.name` — first 4 characters, shown after the model name and effort, hidden when `default`
+- `model.id` — on Fable, the overall 7-day limit shows only its reset countdown and `?` (Fable has its own, unexposed weekly quota)
+- `worktree.name` — worktree indicator
 - `agent.name` — subagent name
 - ...and more. See the [official docs](https://code.claude.com/docs/en/statusline).
 
 ## Testing
 
-Run the test script to see all display modes:
+.Run the test script to see all display modes:
 
 ```bash
 chmod +x tests/mock.sh
@@ -158,37 +162,13 @@ chmod +x tests/mock.sh
 ./tests/mock.sh ascii    # ASCII fallback
 ```
 
-## Security
-
-`statusline.sh` renders several values Claude Code reports about your session
-verbatim — most notably the working-directory basename, but also the git
-branch, agent name, and worktree name. Since these can come from
-attacker-influenced input (an extracted archive, a cloned repo's subdirectory
-or branch), two independent defences keep a hostile value from driving your
-terminal:
-
-1. **No escape-interpreted output.** Colours are stored as real ESC bytes
-   (`$'\033[...'`, ANSI-C quoting) instead of the literal text `\033[...m`,
-   and the script writes its output with `printf '%s'` rather than `%b`.
-   `%b` re-interprets backslash escapes in its *argument*, so a directory
-   merely named e.g. `proj\e]0;PWNED\a` — plain ASCII, no control bytes at
-   all — would otherwise become a live terminal OSC sequence.
-2. **`sanitize()`** strips C0 control characters and DEL from every
-   attacker-influenced field before it's used for anything, closing the
-   independent vector where a directory name legally contains a raw ESC
-   byte on Linux. The strip range stops at `\x7f` on purpose: `0x80`–`0x9f`
-   are UTF-8 continuation bytes, not C1 controls, and removing them would
-   corrupt non-ASCII names.
-
-Found and fixed upstream in [kcchien/claude-code-statusline#10](https://github.com/kcchien/claude-code-statusline/pull/10).
-
 ## Bash 3.2 compatibility
 
-This script is designed for macOS's default bash 3.2. Key design decisions:
+This script runs on MacOS's default `/bin/bash` 3.2 (`tests/mock.sh` passes under 3.2.57). Key design decisions:
 
-- **Lookup table for progress bar** — avoids UTF-8 substring issues across bash versions
-- **Line-by-line `read`** — bash 3.2's `IFS` + `read` silently collapses empty delimited fields. Using one `read` per line avoids this.
-- **Sentinel value in `jq`** — `$()` strips trailing newlines, which eats the last field if it's empty. A `"END"` sentinel prevents this.
+- **No bash 4+ features** — no associative arrays, `mapfile`, or `${var,,}` case conversion. Indexed arrays, `+=`, and `printf -v` (bash 3.1+) are used.
+- **Line-by-line `read`** — `jq` prints one field per line and each is read with its own `IFS= read -r`. Splitting one line on a whitespace `IFS` (such as tab) would collapse empty fields in every bash version and shift the rest.
+- **Sentinel value in `jq`** — `$()` strips trailing newlines, which eats the last field if it's empty. The last `read` would then hit end-of-input and fail, tripping `set -e` and the `ERR` trap. A trailing `"END"` line prevents this.
 
 ## License
 
@@ -196,6 +176,8 @@ MIT — see [LICENSE](LICENSE).
 
 ## Credits
 
-Built with [Claude Code](https://claude.ai/claude-code) (Opus 4.6, 1M context) in a single session. The status line was designed iteratively — from functional prototype to aesthetic dashboard — through collaborative conversation.
+Originally built by [`@kcchien`](https://github.com/kcchien/claude-code-statusline), with [Claude Code](https://claude.ai/claude-code) (Opus 4.6, 1M context) in a single session. The status line was designed iteratively — from functional prototype to aesthetic dashboard — through collaborative conversation.
 
 Inspired by the [official statusline documentation](https://code.claude.com/docs/en/statusline) and community projects like [ccstatusline](https://github.com/sirmalloc/ccstatusline) and [starship-claude](https://github.com/martinemde/starship-claude).
+
+Several improvements in the fork of [`@whisperity`](https://github.com/whisperity/claude-code-statusline) were made with [Claude Code](https://claude.ai/claude-code) in follow-up sessions, along with backporting features only present as [pull requests](https://github.com/kcchien/claude-code-statusline/pulls) in the original repo, or created by [other community members on their forks](https://github.com/kcchien/claude-code-statusline/network).
