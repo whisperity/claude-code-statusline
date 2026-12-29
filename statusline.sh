@@ -97,6 +97,7 @@ else
 fi
 
 # Symbol sets
+S_BAND=$'\xc2\xb1' # U+00B1 PLUS-MINUS SIGN
 if [[ "$USE_ASCII" == "1" ]]; then
   S_BRAND="<>"
   S_BRANCH=">"
@@ -109,6 +110,7 @@ if [[ "$USE_ASCII" == "1" ]]; then
   S_WORKTREE=""
   S_FAST=">>"
   S_RC="R"
+  S_BAND="+/-"
   SEP=" | "
 elif [[ "$USE_NERDFONT" == "1" ]]; then
   S_BRAND=$' '
@@ -252,7 +254,7 @@ parsed=$(echo "$input" | jq -r '
   (.fast_mode // false | tostring),
   (.session_id // ""),
   (.context_window.used_percentage // 0 | tostring),
-  (if .context_window.current_usage == null then "0" else "1" end),
+  (if .context_window.current_usage == null then 0 else .context_window.total_input_tokens // 0 end | tostring),
   (.context_window.context_window_size // 0 | tostring),
   (.cost.total_cost_usd // 0 | (. * 100 | round) / 100 | tostring),
   (.cost.total_duration_ms // 0 | tostring),
@@ -278,7 +280,7 @@ parsed=$(echo "$input" | jq -r '
   IFS= read -r fast_mode
   IFS= read -r session_id
   IFS= read -r ctx_pct
-  IFS= read -r usage_populated
+  IFS= read -r ctx_tokens
   IFS= read -r ctx_size
   IFS= read -r cost
   IFS= read -r duration_ms
@@ -361,39 +363,91 @@ if [[ "$fast_mode" == "true" ]]; then effort_label+="${YELLOW}${S_FAST}${RST}"; 
 if [[ -n "$effort_label" ]]; then effort_label=" ${effort_label}"; fi
 
 # ═══════════════════════════════════════════════════════════════
+# Context window
+# ═══════════════════════════════════════════════════════════════
+
+to_int "${ctx_pct:-0}" pct_int
+if (( pct_int < 0 )); then pct_int=0; fi
+if (( pct_int > 100 )); then pct_int=100; fi
+to_int "${ctx_tokens:-0}" ctx_tokens
+to_int "${ctx_size:-0}" ctx_size_int
+
+# `used_percentage` is relative to the auto-compact window, which the payload
+# does not contain: `context_window_size` is always the model's full window.
+# Derive it from the token count instead.
+# The percentage is a rounded integer, so it only pins the window down to a
+# range, which narrows as the context fills up. A known window is shown as-is
+# if it is in that range, or near its midpoint. In order: the user's setting,
+# the model's full window, the default auto-compact window. If none matches,
+# show the midpoint with an error band that covers the range.
+# 0 = unknown: nothing is in the context yet.
+# @see https://code.claude.com/docs/en/statusline#context-window-fields
+DEFAULT_AUTO_COMPACT_WINDOW=400000
+WINDOW_TOLERANCE=5000
+WINDOW_ROUNDING=5000
+
+ctx_window=0
+ctx_window_band=0
+if (( ctx_tokens > 0 && pct_int > 0 )); then
+  window_min=$(( ctx_tokens * 200 / (2 * pct_int + 1) ))
+  window_max=$(( ctx_tokens * 200 / (2 * pct_int - 1) ))
+  window_mid=$(( (window_min + window_max) / 2 ))
+
+  # "/autocompact" saves per model, under the ID without a date or "[1m]".
+  # "auto" is not a number, and leaves this at 0.
+  user_window=$(jq -r --arg id "$model_id" '
+    ($id | sub("\\[1m\\]$"; "") | sub("-[0-9]{8}$"; "")) as $model
+    | .modelSettings[$model].autoCompactWindow // .autoCompactWindow // 0
+  ' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null) || user_window=0
+  to_int "${user_window:-0}" user_window
+  # Claude Code caps the setting at the model's full window.
+  if (( user_window > ctx_size_int )); then user_window=$ctx_size_int; fi
+
+  for known in "$user_window" "$ctx_size_int" "$DEFAULT_AUTO_COMPACT_WINDOW"; do
+    if (( known > 0 )) \
+        && (( ( window_min <= known && known <= window_max ) \
+           || ( window_mid - known < WINDOW_TOLERANCE && known - window_mid < WINDOW_TOLERANCE ) )); then
+      ctx_window=$known
+      break
+    fi
+  done
+
+  if (( ctx_window == 0 )); then
+    ctx_window=$(( (window_mid + WINDOW_ROUNDING / 2) / WINDOW_ROUNDING * WINDOW_ROUNDING ))
+    ctx_window_band=$(( window_max - ctx_window ))
+    if (( ctx_window - window_min > ctx_window_band )); then ctx_window_band=$(( ctx_window - window_min )); fi
+  fi
+fi
+
+# ═══════════════════════════════════════════════════════════════
 # Context cache snapshot
 # ═══════════════════════════════════════════════════════════════
 
 CONTEXT_CACHE="${STATUSLINE_TMPDIR}/claude-statusline-context-${session_id:-default}"
 
-to_int "${ctx_pct:-0}" pct_int
-if (( pct_int < 0 )); then pct_int=0; fi
-if (( pct_int > 100 )); then pct_int=100; fi
-
 # Snapshot the pre-chat context cost on first execution, and re-arm it
-# after a "/compact". Two independent signals detect compaction, either
-# is sufficient:
+# after a "/compact". The cache holds tokens, not percentages, because the
+# auto-compact window can change mid-session ("/autocompact", "/model").
+# Two independent signals detect compaction, either is sufficient:
 #
-#   1. Definitive: `context_window.current_usage` is null before the
-#      first API response in the session, and again immediately after
-#      "/compact" until the next API call repopulates it (per Claude
-#      Code docs) — so a 1→0 transition in `usage_populated` means a
-#      compaction happened. Since it's null, the fresh percentage isn't
-#      known yet, so the snapshot is invalidated and left pending until
-#      the next API call repopulates it.
+#   1. Definitive: `context_window.current_usage` is null (or all zeros)
+#      before the first API response in the session, and again immediately
+#      after "/compact" until the next API call repopulates it (per Claude
+#      Code docs) — so `ctx_tokens` falling to 0 means a compaction
+#      happened. The fresh usage isn't known yet, so the snapshot is
+#      invalidated and left pending until the next API call.
 #   2. Heuristic fallback, in case a compaction is missed by signal 1
 #      (e.g., the statusline didn't run during that exact window):
-#      context usage only grows within a session absent compaction, so
-#      a drop in `pct_int` below the highest value observed so far also
-#      means a compaction happened. Since usage is already populated
-#      here, the fresh percentage is known immediately — no pending step.
+#      `ctx_tokens` at least 25% below the highest value observed so far
+#      also means a compaction happened. Smaller dips occur without one.
+#      Here the fresh usage is known immediately — no pending step.
 #
 # ctx_cache_state:
 #   0 = pre-first-API-call
 #   1 = pending: awaiting repopulation after a signal-1 (definitive) detection
 #   2 = valid: (re)armed via the initial snapshot or a signal-1 detection
 #   3 = valid: (re)armed via a signal-2 (heuristic) detection
-ctx_cache_pct=0
+ctx_cache_tokens=0
 ctx_cache_state=0
 ctx_cache_last=0
 
@@ -403,49 +457,52 @@ context_cache_is_stale() {
   (( cache_age > CONTEXT_CACHE_MAX_AGE ))
 }
 
+write_context_cache() {
+  printf '%s\n%s\n%s\n' "$ctx_cache_tokens" "$ctx_cache_state" "$ctx_cache_last" > "$CONTEXT_CACHE"
+}
+
+snapshot_context() { # $1=new ctx_cache_state
+  ctx_cache_tokens=$ctx_tokens
+  ctx_cache_state=$1
+  ctx_cache_last=$ctx_tokens
+  write_context_cache
+}
+
 if [[ ! -f "$CONTEXT_CACHE" ]]; then
-  ctx_cache_pct=$pct_int
-  ctx_cache_last=$pct_int
-  if (( usage_populated == 1 )); then ctx_cache_state=2; fi
-  printf '%s\n%s\n%s\n' "$ctx_cache_pct" "$ctx_cache_state" "$ctx_cache_last" > "$CONTEXT_CACHE"
+  snapshot_context $(( ctx_tokens > 0 ? 2 : 0 ))
 else
   {
-    IFS= read -r ctx_cache_pct
+    IFS= read -r ctx_cache_tokens
     IFS= read -r ctx_cache_state
     IFS= read -r ctx_cache_last
   } < "$CONTEXT_CACHE"
-  to_int "${ctx_cache_pct:-0}" ctx_cache_pct
+  to_int "${ctx_cache_tokens:-0}" ctx_cache_tokens
   to_int "${ctx_cache_state:-0}" ctx_cache_state
   to_int "${ctx_cache_last:-0}" ctx_cache_last
 
-  if (( ( ctx_cache_state == 0 || ctx_cache_state == 1 ) && usage_populated == 1 )); then
+  if (( ctx_cache_state == 0 || ctx_cache_state == 1 )); then
     # Initial snapshot, or repopulation after a signal-1 (definitive)
     # detection: snapshot now.
-    ctx_cache_pct=$pct_int
-    ctx_cache_state=2
-    ctx_cache_last=$pct_int
-    printf '%s\n%s\n%s\n' "$ctx_cache_pct" "$ctx_cache_state" "$ctx_cache_last" > "$CONTEXT_CACHE"
-  elif (( ( ctx_cache_state == 2 || ctx_cache_state == 3 ) && usage_populated == 0 )); then
-    # Signal 1: definitive compaction. The fresh percentage isn't known
-    # yet — invalidate the snapshot and wait for the next API call.
-    ctx_cache_pct=0
-    ctx_cache_state=1
-    ctx_cache_last=$pct_int
-    printf '%s\n%s\n%s\n' "$ctx_cache_pct" "$ctx_cache_state" "$ctx_cache_last" > "$CONTEXT_CACHE"
-  elif (( ( ctx_cache_state == 2 || ctx_cache_state == 3 ) && pct_int < ctx_cache_last )); then
-    # Signal 2: heuristic compaction. usage is already populated, so the
-    # fresh percentage is known immediately — snapshot right away.
-    ctx_cache_pct=$pct_int
-    ctx_cache_state=3
-    ctx_cache_last=$pct_int
-    printf '%s\n%s\n%s\n' "$ctx_cache_pct" "$ctx_cache_state" "$ctx_cache_last" > "$CONTEXT_CACHE"
-  elif (( ( ctx_cache_state == 2 || ctx_cache_state == 3 ) && pct_int > ctx_cache_last )); then
+    if (( ctx_tokens > 0 )); then snapshot_context 2; fi
+  elif (( ctx_tokens == 0 )); then
+    # Signal 1: definitive compaction.
+    snapshot_context 1
+  elif (( ctx_tokens * 4 <= ctx_cache_last * 3 )); then
+    # Signal 2: heuristic compaction.
+    snapshot_context 3
+  elif (( ctx_tokens > ctx_cache_last )); then
     # Steady growth: track the high-water mark for the next comparison.
     if context_cache_is_stale; then
-      ctx_cache_last=$pct_int
-      printf '%s\n%s\n%s\n' "$ctx_cache_pct" "$ctx_cache_state" "$ctx_cache_last" > "$CONTEXT_CACHE"
+      ctx_cache_last=$ctx_tokens
+      write_context_cache
     fi
   fi
+fi
+
+ctx_cache_pct=0
+if (( ctx_window > 0 )); then
+  ctx_cache_pct=$(( (ctx_cache_tokens * 100 + ctx_window / 2) / ctx_window ))
+  if (( ctx_cache_pct > pct_int )); then ctx_cache_pct=$pct_int; fi
 fi
 
 # ═══════════════════════════════════════════════════════════════
@@ -525,13 +582,15 @@ else pct_color="$GREEN"; fi
 ctx_warn=""
 if (( pct_int >= 90 )); then ctx_warn="${RED}${S_WARN}${RST}"; fi
 
-# Context window size (only shown when model display_name lacks context info)
-to_int "${ctx_size:-0}" ctx_size_int
+# The window that the percentage is relative to. The full window is not
+# repeated if the model's display_name already mentions it.
 ctx_label=""
-if [[ "$model" != *context* && "$model" != *Context* ]]; then
-  if (( ctx_size_int >= 1000000 )); then ctx_label=" ${GRAY}1M${RST}"
-  elif (( ctx_size_int >= 200000 )); then ctx_label=" ${GRAY}200k${RST}"
-  fi
+if (( ctx_window > 0 )) \
+    && [[ "$ctx_window" != "$ctx_size_int" || "$model" != *[Cc]ontext* ]]; then
+  if (( ctx_window % 1000000 == 0 )); then ctx_label="$(( ctx_window / 1000000 ))M"
+  else ctx_label="$(( ctx_window / 1000 ))k"; fi
+  if (( ctx_window_band > 0 )); then ctx_label+=" (${S_BAND}$(( (ctx_window_band + 999) / 1000 ))k)"; fi
+  ctx_label=" ${GRAY}${ctx_label}${RST}"
 fi
 
 # ═══════════════════════════════════════════════════════════════

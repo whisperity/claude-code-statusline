@@ -3,7 +3,7 @@
 #
 # Usage: ./tests/mock.sh [scenario]
 # Scenarios: normal, warning, danger, startup, agent, worktree, style, effort, remote, fable,
-#            boot, primary, ascii, nerdfont
+#            boot, window, primary, ascii, nerdfont
 
 set -euo pipefail
 
@@ -37,7 +37,7 @@ run_test() {
 
 # The boot-cost and /compact-detection cache is keyed by session_id, and only
 # reveals its behavior across repeated calls with the same id: the first call
-# in a session snapshots whatever percentage it sees as the "boot" cost, so a
+# in a session snapshots whatever token count it sees as the "boot" cost, so a
 # demo needs a priming call before the one that's actually shown.
 run_test_primed() {
   local label="$1"
@@ -64,7 +64,7 @@ run_preview() {
   sid=$(jq -r '.session_id' <<< "$json")
   tmp="${TMPDIR:-/tmp}"; tmp="${tmp%/}"
   rm -f "$tmp/claude-statusline-context-$sid"
-  jq -c --argjson b "$boot_pct" '.context_window.used_percentage = $b | .context_window.current_usage = $b * 10000' <<< "$json" \
+  jq -c --argjson b "$boot_pct" '.context_window |= (.used_percentage = $b | .total_input_tokens = $b * .context_window_size / 100)' <<< "$json" \
     | "$STATUSLINE" > /dev/null
   if [[ "$dirty" == "1" ]]; then
     local cwd
@@ -76,18 +76,18 @@ run_preview() {
 
 # ── Test data ──
 
-JSON_NORMAL='{"model":{"display_name":"Opus 4.6"},"effort":{"level":"medium"},"session_id":"mock-normal","context_window":{"used_percentage":42,"current_usage":420000,"context_window_size":1000000},"cost":{"total_cost_usd":3.85,"total_lines_added":150,"total_lines_removed":30,"total_duration_ms":222000},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"feat/new-cache"},"rate_limits":{"five_hour":{"used_percentage":15,"resets_at":'"$RESET_5H"'},"seven_day":{"used_percentage":8,"resets_at":'"$RESET_7D"'}}}'
+JSON_NORMAL='{"model":{"display_name":"Opus 4.6"},"effort":{"level":"medium"},"session_id":"mock-normal","context_window":{"used_percentage":42,"total_input_tokens":420000,"current_usage":{"input_tokens":420000},"context_window_size":1000000},"cost":{"total_cost_usd":3.85,"total_lines_added":150,"total_lines_removed":30,"total_duration_ms":222000},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"feat/new-cache"},"rate_limits":{"five_hour":{"used_percentage":15,"resets_at":'"$RESET_5H"'},"seven_day":{"used_percentage":8,"resets_at":'"$RESET_7D"'}}}'
 
-JSON_WARNING='{"model":{"display_name":"Sonnet 4.6"},"effort":{"level":"high"},"session_id":"mock-warning","context_window":{"used_percentage":75,"current_usage":150000,"context_window_size":200000},"cost":{"total_cost_usd":12.40,"total_lines_added":280,"total_lines_removed":45,"total_duration_ms":725000},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"feat/auth"},"rate_limits":{"five_hour":{"used_percentage":52,"resets_at":'"$(( NOW + 2 * 3600 ))"'}}}'
+JSON_WARNING='{"model":{"display_name":"Sonnet 4.6"},"effort":{"level":"high"},"session_id":"mock-warning","context_window":{"used_percentage":75,"total_input_tokens":150000,"current_usage":{"input_tokens":150000},"context_window_size":200000},"cost":{"total_cost_usd":12.40,"total_lines_added":280,"total_lines_removed":45,"total_duration_ms":725000},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"feat/auth"},"rate_limits":{"five_hour":{"used_percentage":52,"resets_at":'"$(( NOW + 2 * 3600 ))"'}}}'
 
-JSON_DANGER='{"model":{"display_name":"Opus 4.6"},"effort":{"level":"max"},"fast_mode":true,"session_id":"mock-danger","context_window":{"used_percentage":92,"current_usage":920000,"context_window_size":1000000},"cost":{"total_cost_usd":65.30,"total_lines_added":500,"total_lines_removed":120,"total_duration_ms":2712000},"workspace":{"current_dir":"'"$REPO_DIR"'"},"worktree":{"branch":"main"},"rate_limits":{"five_hour":{"used_percentage":93,"resets_at":'"$(( NOW + 12 * 60 ))"'},"seven_day":{"used_percentage":62,"resets_at":'"$(( NOW + 72 * 3600 ))"'}}}'
+JSON_DANGER='{"model":{"display_name":"Opus 4.6"},"effort":{"level":"max"},"fast_mode":true,"session_id":"mock-danger","context_window":{"used_percentage":92,"total_input_tokens":920000,"current_usage":{"input_tokens":920000},"context_window_size":1000000},"cost":{"total_cost_usd":65.30,"total_lines_added":500,"total_lines_removed":120,"total_duration_ms":2712000},"workspace":{"current_dir":"'"$REPO_DIR"'"},"worktree":{"branch":"main"},"rate_limits":{"five_hour":{"used_percentage":93,"resets_at":'"$(( NOW + 12 * 60 ))"'},"seven_day":{"used_percentage":62,"resets_at":'"$(( NOW + 72 * 3600 ))"'}}}'
 
-JSON_STARTUP='{"model":{"display_name":"Opus 4.6 (1M context)"},"effort":{"level":"low"},"session_id":"mock-startup","context_window":{"used_percentage":0,"current_usage":0,"context_window_size":1000000},"cost":{"total_cost_usd":0,"total_duration_ms":0},"workspace":{"current_dir":"/Users/dev/my-project"}}'
+JSON_STARTUP='{"model":{"display_name":"Opus 4.6 (1M context)"},"effort":{"level":"low"},"session_id":"mock-startup","context_window":{"used_percentage":0,"total_input_tokens":0,"current_usage":null,"context_window_size":1000000},"cost":{"total_cost_usd":0,"total_duration_ms":0},"workspace":{"current_dir":"/Users/dev/my-project"}}'
 
-JSON_AGENT='{"model":{"display_name":"Claude Opus 4.6"},"session_id":"mock-agent","context_window":{"used_percentage":42,"current_usage":420000,"context_window_size":1000000},"cost":{"total_cost_usd":0.85,"total_lines_added":150,"total_lines_removed":30,"total_duration_ms":222000},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"main"},"agent":{"name":"code-reviewer"}}'
+JSON_AGENT='{"model":{"display_name":"Claude Opus 4.6"},"session_id":"mock-agent","context_window":{"used_percentage":42,"total_input_tokens":420000,"current_usage":{"input_tokens":420000},"context_window_size":1000000},"cost":{"total_cost_usd":0.85,"total_lines_added":150,"total_lines_removed":30,"total_duration_ms":222000},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"main"},"agent":{"name":"code-reviewer"}}'
 
 # Output style: shown after the model name, hidden when it is "default".
-JSON_STYLE='{"model":{"display_name":"Claude Opus 4.6"},"session_id":"mock-style","output_style":{"name":"Testing"},"context_window":{"used_percentage":42,"current_usage":420000,"context_window_size":1000000},"cost":{"total_cost_usd":0.85,"total_duration_ms":222000},"workspace":{"current_dir":"/Users/dev/my-project"}}'
+JSON_STYLE='{"model":{"display_name":"Claude Opus 4.6"},"session_id":"mock-style","output_style":{"name":"Testing"},"context_window":{"used_percentage":42,"total_input_tokens":420000,"current_usage":{"input_tokens":420000},"context_window_size":1000000},"cost":{"total_cost_usd":0.85,"total_duration_ms":222000},"workspace":{"current_dir":"/Users/dev/my-project"}}'
 
 # Effort level and fast mode: after the model name, before the output style.
 json_effort() { # $1=level  $2=fast_mode (true|false)
@@ -112,20 +112,38 @@ run_remote() {
 
 # Fable has its own weekly quota, so the overall 7-day bar shows only "?" for it
 # (plus the reset countdown) unless the overall limit is nearly gone (5% remaining or less), as in the second.
-JSON_FABLE='{"model":{"id":"claude-fable-5-1","display_name":"Fable 5.1"},"session_id":"mock-fable","context_window":{"used_percentage":42,"current_usage":420000,"context_window_size":1000000},"cost":{"total_cost_usd":3.85,"total_duration_ms":222000},"workspace":{"current_dir":"/Users/dev/my-project"},"rate_limits":{"five_hour":{"used_percentage":15,"resets_at":'"$RESET_5H"'},"seven_day":{"used_percentage":8,"resets_at":'"$RESET_7D"'}}}'
-JSON_FABLE_LOW='{"model":{"id":"claude-fable-5-1","display_name":"Fable 5.1"},"session_id":"mock-fable-low","context_window":{"used_percentage":42,"current_usage":420000,"context_window_size":1000000},"cost":{"total_cost_usd":3.85,"total_duration_ms":222000},"workspace":{"current_dir":"/Users/dev/my-project"},"rate_limits":{"five_hour":{"used_percentage":15,"resets_at":'"$RESET_5H"'},"seven_day":{"used_percentage":95,"resets_at":'"$RESET_7D"'}}}'
+JSON_FABLE='{"model":{"id":"claude-fable-5-1","display_name":"Fable 5.1"},"session_id":"mock-fable","context_window":{"used_percentage":42,"total_input_tokens":420000,"current_usage":{"input_tokens":420000},"context_window_size":1000000},"cost":{"total_cost_usd":3.85,"total_duration_ms":222000},"workspace":{"current_dir":"/Users/dev/my-project"},"rate_limits":{"five_hour":{"used_percentage":15,"resets_at":'"$RESET_5H"'},"seven_day":{"used_percentage":8,"resets_at":'"$RESET_7D"'}}}'
+JSON_FABLE_LOW='{"model":{"id":"claude-fable-5-1","display_name":"Fable 5.1"},"session_id":"mock-fable-low","context_window":{"used_percentage":42,"total_input_tokens":420000,"current_usage":{"input_tokens":420000},"context_window_size":1000000},"cost":{"total_cost_usd":3.85,"total_duration_ms":222000},"workspace":{"current_dir":"/Users/dev/my-project"},"rate_limits":{"five_hour":{"used_percentage":15,"resets_at":'"$RESET_5H"'},"seven_day":{"used_percentage":95,"resets_at":'"$RESET_7D"'}}}'
 
-JSON_WORKTREE='{"model":{"display_name":"Claude Opus 4.6"},"session_id":"mock-worktree","context_window":{"used_percentage":42,"current_usage":420000,"context_window_size":1000000},"cost":{"total_cost_usd":0.85,"total_lines_added":150,"total_lines_removed":30,"total_duration_ms":222000},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"worktree-my-feature","name":"my-feature","path":"/path/to/worktree"}}'
+JSON_WORKTREE='{"model":{"display_name":"Claude Opus 4.6"},"session_id":"mock-worktree","context_window":{"used_percentage":42,"total_input_tokens":420000,"current_usage":{"input_tokens":420000},"context_window_size":1000000},"cost":{"total_cost_usd":0.85,"total_lines_added":150,"total_lines_removed":30,"total_duration_ms":222000},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"worktree-my-feature","name":"my-feature","path":"/path/to/worktree"}}'
 
 # Boot cost: the priming call reports a low percentage (startup config only),
 # the real call reports a much higher one -- the gap between them is what the
 # dark-grey "boot" zone on the bar represents.
-JSON_BOOT_PRIME='{"model":{"display_name":"Claude Opus 4.6"},"session_id":"mock-boot","context_window":{"used_percentage":18,"current_usage":180000,"context_window_size":1000000},"cost":{"total_cost_usd":0,"total_duration_ms":0},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"main"}}'
-JSON_BOOT='{"model":{"display_name":"Claude Opus 4.6"},"session_id":"mock-boot","context_window":{"used_percentage":48,"current_usage":480000,"context_window_size":1000000},"cost":{"total_cost_usd":1.10,"total_lines_added":40,"total_lines_removed":5,"total_duration_ms":95000},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"main"}}'
+JSON_BOOT_PRIME='{"model":{"display_name":"Claude Opus 4.6"},"session_id":"mock-boot","context_window":{"used_percentage":18,"total_input_tokens":180000,"current_usage":{"input_tokens":180000},"context_window_size":1000000},"cost":{"total_cost_usd":0,"total_duration_ms":0},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"main"}}'
+JSON_BOOT='{"model":{"display_name":"Claude Opus 4.6"},"session_id":"mock-boot","context_window":{"used_percentage":48,"total_input_tokens":480000,"current_usage":{"input_tokens":480000},"context_window_size":1000000},"cost":{"total_cost_usd":1.10,"total_lines_added":40,"total_lines_removed":5,"total_duration_ms":95000},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"main"}}'
+
+# Auto-compact window: the label is derived from the tokens and the percentage.
+# All steps share a session, so the 50k boot cost must survive window changes.
+json_window() { # $1=used_percentage  $2=total_input_tokens
+  jq -c --argjson p "$1" --argjson t "$2" '.session_id = "mock-window" | .model.id = "claude-opus-4-6" | .context_window |= (.used_percentage = $p | .total_input_tokens = $t)' <<< "$JSON_STYLE"
+}
+
+run_window() {
+  local tmp="${TMPDIR:-/tmp}" config="CLAUDE_CONFIG_DIR=$RC_CONFIG"
+  rm -f "${tmp%/}/claude-statusline-context-mock-window"
+  printf '{"modelSettings":{"claude-opus-4-6":{"autoCompactWindow":520000}}}\n' > "$RC_CONFIG/settings.json"
+  run_test "Auto-compact window: default 400k (13%, all boot)" "$(json_window 13 50000)" "$config"
+  run_test "Auto-compact window: default 400k (56%)" "$(json_window 56 223175)" "$config"
+  run_test "Auto-compact window: user setting 520k (43%)" "$(json_window 43 223175)" "$config"
+  run_test "Auto-compact window: unknown, 435k with error band (51%)" "$(json_window 51 222870)" "$config"
+  run_test "Auto-compact window: full 1M (22%)" "$(json_window 22 223175)" "$config"
+  rm "$RC_CONFIG/settings.json"
+}
 
 # Primary branch: master/main/stable/trunk gets a yellow name and a warning
 # glyph, since working directly on one is usually a mistake worth noticing.
-JSON_PRIMARY='{"model":{"display_name":"Claude Opus 4.6"},"session_id":"mock-primary","context_window":{"used_percentage":20,"current_usage":200000,"context_window_size":1000000},"cost":{"total_cost_usd":0.40,"total_lines_added":12,"total_lines_removed":2,"total_duration_ms":60000},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"master"}}'
+JSON_PRIMARY='{"model":{"display_name":"Claude Opus 4.6"},"session_id":"mock-primary","context_window":{"used_percentage":20,"total_input_tokens":200000,"current_usage":{"input_tokens":200000},"context_window_size":1000000},"cost":{"total_cost_usd":0.40,"total_lines_added":12,"total_lines_removed":2,"total_duration_ms":60000},"workspace":{"current_dir":"/Users/dev/my-project"},"worktree":{"branch":"master"}}'
 
 # ── Run tests ──
 
@@ -142,6 +160,7 @@ case "${SCRIPT}" in
             run_test "Effort high + fast" "$(json_effort high true)" ;;
   remote)   run_remote ;;
   boot)     run_test_primed "Boot cost indicator (18% boot, 48% chat)" "$JSON_BOOT_PRIME" "$JSON_BOOT" ;;
+  window)   run_window ;;
   primary)  run_test "Primary branch warning (master)" "$JSON_PRIMARY" ;;
   ascii)    run_test "ASCII fallback" "$JSON_NORMAL" "CLAUDE_STATUSLINE_ASCII=1" ;;
   nerdfont) run_test "Nerd Font mode" "$JSON_NORMAL" "CLAUDE_STATUSLINE_NERDFONT=1" ;;
@@ -159,13 +178,14 @@ case "${SCRIPT}" in
     run_test "Fable (7d shows ?)" "$JSON_FABLE"
     run_test "Fable (7d shown, 5% left)" "$JSON_FABLE_LOW"
     run_test_primed "Boot cost indicator (18% boot, 48% chat)" "$JSON_BOOT_PRIME" "$JSON_BOOT"
+    run_window
     run_test "Primary branch warning (master)" "$JSON_PRIMARY"
     run_test "ASCII fallback" "$JSON_NORMAL" "CLAUDE_STATUSLINE_ASCII=1"
     run_test "Nerd Font mode" "$JSON_NORMAL" "CLAUDE_STATUSLINE_NERDFONT=1"
     ;;
   *)
     echo "Unknown scenario: $SCRIPT"
-    echo "Available: normal, warning, danger, startup, agent, worktree, style, effort, remote, fable, boot, primary, ascii, nerdfont, all"
+    echo "Available: normal, warning, danger, startup, agent, worktree, style, effort, remote, fable, boot, window, primary, ascii, nerdfont, all"
     exit 1
     ;;
 esac
