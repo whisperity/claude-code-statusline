@@ -31,8 +31,8 @@ Turn the blank status bar into a real-time dashboard: model, context usage with 
 | Feature | Description |
 |---------|-------------|
 | **Gradient progress bar** | True-color (24-bit) gradient from green → yellow → red. The percentage takes the colour of the bar's last cell. Falls back to ANSI 256 colors or ASCII automatically. |
-| **Boot cost indicator** | Splits the bar into a dark-grey "boot" zone (boot percentage rounded to the nearest 10%): context already spent on `CLAUDE.md`, rules, memory, skills before you typed anything) and the gradient "chat" zone, with a percentage label to the bar's left, coloured by severity (hidden below 10%, grey 10–14%, yellow 15–19%, orange 20–24%, red 25%+). |
-| **`/compact` detection** | Two independent signals — `context_window.current_usage` going `null` then repopulating, and the token count dropping at least 25% below its session high-water mark — reset the boot-cost snapshot after a compaction instead of holding a stale pre-compaction cost for the rest of the session. The snapshot is in tokens, so changing the auto-compact window mid-session does not disturb it. |
+| **Boot cost indicator** | Splits the bar into a dark-grey "boot" zone (boot percentage rounded to the nearest 10%): context already spent on `CLAUDE.md`, rules, memory, skills before you typed anything) and the gradient "chat" zone, with a percentage label to the bar's left, coloured by severity (hidden below 10%, grey 10–14%, yellow 15–19%, orange 20–24%, red 25%+). Not shown when unknown: if a session is reopened after its cache in `$TMPDIR` was lost (e.g. in a reboot), the boot cost is only known again after the next compaction. |
+| **`/compact` detection** | The token count dropping by at least 20% between two replies resets the boot cost after a compaction, instead of holding a stale pre-compaction cost for the rest of the session. The snapshot is in tokens, so changing the auto-compact window mid-session does not disturb it. |
 | **Smart hiding** | Zero values (`+0/-0`, `0m0s`, rate limits) are hidden. `$0.00` stays but dims. |
 | **Dynamic cost colouring** | 4-tier gradient: grey below $1, green $1–10, yellow $10–50, red above $50. |
 | **Git branch + dirty** | Shows branch name with a dirty marker (`*` / `Δ` / *nf-oct-file_diff*) for uncommitted changes. On `master`/`main`/`stable`/`trunk` the branch name turns yellow with a warning glyph, since working directly on one of these is usually a mistake worth noticing. Cached for 15 seconds to stay fast, keyed per working directory so concurrent sessions in different repos never clobber each other's snapshot. |
@@ -131,7 +131,7 @@ The status line receives [these JSON fields](https://code.claude.com/docs/en/sta
 - `session_id` — keys the boot-cost cache so concurrent sessions don't clobber each other, and finds this session's Remote Control state
 - `context_window.used_percentage` — context usage (0-100), relative to the auto-compact window
 - `context_window.total_input_tokens` — tokens in the context, for the boot cost, `/compact` detection, and deriving the auto-compact window
-- `context_window.current_usage` — `null` before the first API call and again right after `/compact`, used to detect compaction
+- `context_window.current_usage` — `null` before the first API call (which identifies a new session) and again right after `/compact`
 - `context_window.context_window_size` — the model's full window, shown when it is also the auto-compact window
 - `cost.total_cost_usd` — session cost
 - `cost.total_duration_ms` — elapsed time
@@ -154,7 +154,7 @@ chmod +x tests/mock.sh
 ./tests/mock.sh          # All scenarios
 ./tests/mock.sh normal   # Just normal state
 ./tests/mock.sh danger   # Just danger state
-./tests/mock.sh boot     # Boot cost indicator (primes the cache, then shows the split bar)
+./tests/mock.sh boot     # Boot cost indicator (the split bar, and an unknown boot cost)
 ./tests/mock.sh window   # Auto-compact window label, and boot cost across window changes
 ./tests/mock.sh style    # Output style label after the model name
 ./tests/mock.sh effort   # Effort level glyphs and fast mode

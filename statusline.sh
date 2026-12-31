@@ -42,7 +42,6 @@ fi
 
 STATUSLINE_TMPDIR="${TMPDIR:-/tmp}"
 STATUSLINE_TMPDIR="${STATUSLINE_TMPDIR%/}"
-CONTEXT_CACHE_MAX_AGE=15 # sec.
 GIT_CACHE_MAX_AGE=15 # sec.
 FIVE_HOUR_GREY_THRESHOLD_MIN=$(( 3 * 60 ))
 SEVEN_DAY_GREY_THRESHOLD_MIN=$(( 72 * 60 ))
@@ -425,78 +424,44 @@ fi
 
 CONTEXT_CACHE="${STATUSLINE_TMPDIR}/claude-statusline-context-${session_id:-default}"
 
-# Snapshot the pre-chat context cost on first execution, and re-arm it
-# after a "/compact". The cache holds tokens, not percentages, because the
-# auto-compact window can change mid-session ("/autocompact", "/model").
-# Two independent signals detect compaction, either is sufficient:
+# The boot cost is the context that the first reply already uses: the system
+# prompt, CLAUDE.md, tools, skills, etc. The cache holds it with the last
+# non-zero `ctx_tokens`, as "<boot> <last>". Both are tokens, not percentages,
+# because the auto-compact window can change mid-session.
 #
-#   1. Definitive: `context_window.current_usage` is null (or all zeros)
-#      before the first API response in the session, and again immediately
-#      after "/compact" until the next API call repopulates it (per Claude
-#      Code docs) — so `ctx_tokens` falling to 0 means a compaction
-#      happened. The fresh usage isn't known yet, so the snapshot is
-#      invalidated and left pending until the next API call.
-#   2. Heuristic fallback, in case a compaction is missed by signal 1
-#      (e.g., the statusline didn't run during that exact window):
-#      `ctx_tokens` at least 25% below the highest value observed so far
-#      also means a compaction happened. Smaller dips occur without one.
-#      Here the fresh usage is known immediately — no pending step.
+#   "0 0"            a new session, no reply yet: the next count is the boot cost
+#   "0 <last>"       the boot cost is unknown, and not shown
+#   "<boot> <last>"  the boot cost is known
 #
-# ctx_cache_state:
-#   0 = pre-first-API-call
-#   1 = pending: awaiting repopulation after a signal-1 (definitive) detection
-#   2 = valid: (re)armed via the initial snapshot or a signal-1 detection
-#   3 = valid: (re)armed via a signal-2 (heuristic) detection
+# Only a new session is ever seen with an empty context first. A reopened one
+# has its tokens right away, so without a cache its boot cost is unknown.
+#
+# A count at least 20% below the last one means a compaction, and is the new
+# boot cost. Smaller dips occur without one. An empty context is no signal,
+# only the count that follows it.
 ctx_cache_tokens=0
-ctx_cache_state=0
 ctx_cache_last=0
 
-context_cache_is_stale() {
-  [[ ! -f "$CONTEXT_CACHE" ]] && return 0
-  local cache_age=$(( $(date +%s) - $(file_mtime "$CONTEXT_CACHE") ))
-  (( cache_age > CONTEXT_CACHE_MAX_AGE ))
-}
-
 write_context_cache() {
-  printf '%s\n%s\n%s\n' "$ctx_cache_tokens" "$ctx_cache_state" "$ctx_cache_last" > "$CONTEXT_CACHE"
+  # Renders of a session can overlap, so never expose a half-written file.
+  printf '%s %s\n' "$ctx_cache_tokens" "$ctx_cache_last" > "${CONTEXT_CACHE}.$$" \
+    && mv -f "${CONTEXT_CACHE}.$$" "$CONTEXT_CACHE"
 }
 
-snapshot_context() { # $1=new ctx_cache_state
-  ctx_cache_tokens=$ctx_tokens
-  ctx_cache_state=$1
+if [[ -f "$CONTEXT_CACHE" ]] \
+    && IFS=' ' read -r ctx_cache_tokens ctx_cache_last < "$CONTEXT_CACHE" \
+    && [[ "$ctx_cache_tokens $ctx_cache_last" =~ ^[0-9]+\ [0-9]+$ ]]; then
+  if (( ctx_tokens > 0 && ctx_tokens != ctx_cache_last )); then
+    if (( ctx_cache_last == 0 || ctx_tokens * 5 <= ctx_cache_last * 4 )); then
+      ctx_cache_tokens=$ctx_tokens
+    fi
+    ctx_cache_last=$ctx_tokens
+    write_context_cache
+  fi
+else
+  ctx_cache_tokens=0
   ctx_cache_last=$ctx_tokens
   write_context_cache
-}
-
-if [[ ! -f "$CONTEXT_CACHE" ]]; then
-  snapshot_context $(( ctx_tokens > 0 ? 2 : 0 ))
-else
-  {
-    IFS= read -r ctx_cache_tokens
-    IFS= read -r ctx_cache_state
-    IFS= read -r ctx_cache_last
-  } < "$CONTEXT_CACHE"
-  to_int "${ctx_cache_tokens:-0}" ctx_cache_tokens
-  to_int "${ctx_cache_state:-0}" ctx_cache_state
-  to_int "${ctx_cache_last:-0}" ctx_cache_last
-
-  if (( ctx_cache_state == 0 || ctx_cache_state == 1 )); then
-    # Initial snapshot, or repopulation after a signal-1 (definitive)
-    # detection: snapshot now.
-    if (( ctx_tokens > 0 )); then snapshot_context 2; fi
-  elif (( ctx_tokens == 0 )); then
-    # Signal 1: definitive compaction.
-    snapshot_context 1
-  elif (( ctx_tokens * 4 <= ctx_cache_last * 3 )); then
-    # Signal 2: heuristic compaction.
-    snapshot_context 3
-  elif (( ctx_tokens > ctx_cache_last )); then
-    # Steady growth: track the high-water mark for the next comparison.
-    if context_cache_is_stale; then
-      ctx_cache_last=$ctx_tokens
-      write_context_cache
-    fi
-  fi
 fi
 
 ctx_cache_pct=0

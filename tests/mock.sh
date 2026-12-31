@@ -35,22 +35,23 @@ run_test() {
   echo ""
 }
 
-# The boot-cost and /compact-detection cache is keyed by session_id, and only
-# reveals its behavior across repeated calls with the same id: the first call
-# in a session snapshots whatever token count it sees as the "boot" cost, so a
-# demo needs a priming call before the one that's actually shown.
+# The boot cost is only known if the session was first seen with an empty
+# context, so a demo of it has to start a session before the priming call.
+start_session() { # $1=json of any later call
+  local tmp="${TMPDIR:-/tmp}"
+  rm -f "${tmp%/}/claude-statusline-context-$(jq -r '.session_id' <<< "$1")"
+  jq -c '.context_window |= (.used_percentage = null | .total_input_tokens = 0 | .current_usage = null)' <<< "$1" \
+    | "$STATUSLINE" > /dev/null
+}
+
 run_test_primed() {
   local label="$1"
   local boot_json="$2"
   local json="$3"
-  local env_prefix="${4:-}"
 
-  if [[ -n "$env_prefix" ]]; then
-    echo "$boot_json" | env "$env_prefix" "$STATUSLINE" > /dev/null
-  else
-    echo "$boot_json" | "$STATUSLINE" > /dev/null
-  fi
-  run_test "$label" "$json" "$env_prefix"
+  start_session "$boot_json"
+  "$STATUSLINE" <<< "$boot_json" > /dev/null
+  run_test "$label" "$json"
 }
 
 # Preview scenarios (the README images). Like the boot-cost demo, the boot-cost
@@ -60,10 +61,9 @@ run_test_primed() {
 # (statusline.sh reads it back from its 15 s git cache).
 run_preview() {
   local label="$1" json="$2" boot_pct="$3" dirty="${4:-0}"
-  local sid tmp
-  sid=$(jq -r '.session_id' <<< "$json")
+  local tmp
   tmp="${TMPDIR:-/tmp}"; tmp="${tmp%/}"
-  rm -f "$tmp/claude-statusline-context-$sid"
+  start_session "$json"
   jq -c --argjson b "$boot_pct" '.context_window |= (.used_percentage = $b | .total_input_tokens = $b * .context_window_size / 100)' <<< "$json" \
     | "$STATUSLINE" > /dev/null
   if [[ "$dirty" == "1" ]]; then
@@ -130,8 +130,8 @@ json_window() { # $1=used_percentage  $2=total_input_tokens
 }
 
 run_window() {
-  local tmp="${TMPDIR:-/tmp}" config="CLAUDE_CONFIG_DIR=$RC_CONFIG"
-  rm -f "${tmp%/}/claude-statusline-context-mock-window"
+  local config="CLAUDE_CONFIG_DIR=$RC_CONFIG"
+  start_session "$(json_window 0 0)"
   printf '{"modelSettings":{"claude-opus-4-6":{"autoCompactWindow":520000}}}\n' > "$RC_CONFIG/settings.json"
   run_test "Auto-compact window: default 400k (13%, all boot)" "$(json_window 13 50000)" "$config"
   run_test "Auto-compact window: default 400k (56%)" "$(json_window 56 223175)" "$config"
@@ -139,6 +139,13 @@ run_window() {
   run_test "Auto-compact window: unknown, 435k with error band (51%)" "$(json_window 51 222870)" "$config"
   run_test "Auto-compact window: full 1M (22%)" "$(json_window 22 223175)" "$config"
   rm "$RC_CONFIG/settings.json"
+}
+
+run_boot() {
+  local tmp="${TMPDIR:-/tmp}"
+  run_test_primed "Boot cost indicator (18% boot, 48% chat)" "$JSON_BOOT_PRIME" "$JSON_BOOT"
+  rm -f "${tmp%/}/claude-statusline-context-mock-boot"
+  run_test "Boot cost unknown (reopened session, cache lost)" "$JSON_BOOT"
 }
 
 # Primary branch: master/main/stable/trunk gets a yellow name and a warning
@@ -159,7 +166,7 @@ case "${SCRIPT}" in
   effort)   for l in low medium high xhigh max; do run_test "Effort $l" "$(json_effort $l false)"; done
             run_test "Effort high + fast" "$(json_effort high true)" ;;
   remote)   run_remote ;;
-  boot)     run_test_primed "Boot cost indicator (18% boot, 48% chat)" "$JSON_BOOT_PRIME" "$JSON_BOOT" ;;
+  boot)     run_boot ;;
   window)   run_window ;;
   primary)  run_test "Primary branch warning (master)" "$JSON_PRIMARY" ;;
   ascii)    run_test "ASCII fallback" "$JSON_NORMAL" "CLAUDE_STATUSLINE_ASCII=1" ;;
@@ -177,7 +184,7 @@ case "${SCRIPT}" in
     run_remote
     run_test "Fable (7d shows ?)" "$JSON_FABLE"
     run_test "Fable (7d shown, 5% left)" "$JSON_FABLE_LOW"
-    run_test_primed "Boot cost indicator (18% boot, 48% chat)" "$JSON_BOOT_PRIME" "$JSON_BOOT"
+    run_boot
     run_window
     run_test "Primary branch warning (master)" "$JSON_PRIMARY"
     run_test "ASCII fallback" "$JSON_NORMAL" "CLAUDE_STATUSLINE_ASCII=1"
